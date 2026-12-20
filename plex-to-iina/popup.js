@@ -5,7 +5,7 @@ const LANGUAGES = globalThis.PlexToIinaLanguages;
 
 // Keep in sync with DEFAULTS in content.js.
 const DEFAULTS = {
-  enabled: true, resume: true, fullScreen: false, bufferGB: 5, bestAudio: true,
+  enabled: true, resume: true, fullScreen: false, bufferGB: 5, precacheGB: 0, bestAudio: true,
   autoSubtitles: true, myLanguages: '', backupAddress: '',
 };
 // Keep in sync with DEFAULTS in download.js.

@@ -40,8 +40,8 @@ In IINA → Settings → Plugins, click **Install Local Package…** and choose
 show buttons over the video and to access files when IINA asks.
 
 Then press Play in Plex. **Option-click** Play to use Plex's own player. The toolbar
-popup has the settings: playback (resume, full screen, buffer size), audio and subtitle
-languages, the Download button and a backup server address.
+popup has the settings: playback (resume, full screen, cache and precache size), audio
+and subtitle languages, the Download button and a backup server address.
 
 **Updating:** pull or download the new version, then reload the extension in
 `chrome://extensions` or run `safari/build.sh` again, and install the plugin package
@@ -103,15 +103,22 @@ Wired gigabit Ethernet handles all of these with room to spare. Wi-Fi is usually
 but can struggle with high-bitrate 4K. Plex Relay, used when the server can't be reached
 directly, is limited to a few Mbps and too slow for most files and for downloads.
 
-IINA reads ahead into memory to ride out slow moments. How long the buffer lasts:
+IINA reads ahead into memory to ride out slow moments. How long the cache lasts:
 
-| Buffer | 20 Mbps | 50 Mbps | 100 Mbps |
+| Cache | 20 Mbps | 50 Mbps | 100 Mbps |
 |---|---|---|---|
 | 1 GB | ~7 min | ~3 min | ~1.5 min |
 | 2 GB | ~14 min | ~6 min | ~3 min |
 | 5 GB | ~35 min | ~14 min | ~7 min |
 
 Each IINA window can use that much memory, plus a fifth more to make rewinding instant.
+
+**Precache** holds playback until that much is read, for slow networks or very
+high-bitrate files. A precache bigger than the cache plays from it until it's down to the
+cache size, then fetches more; a smaller one keeps filling up to the cache size. IINA
+shows how caching goes in its on-screen messages, and on demand from **Show Cache
+Status** in the Plugin menu. Press Play (or **Play Now Without Precaching** there) to
+start right away.
 
 ## Troubleshooting
 

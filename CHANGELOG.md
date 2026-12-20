@@ -13,6 +13,25 @@ All notable changes to this project. Sections: **Added** (new features), **Impro
   ahead, downloads in the Plex to IINA app, progress of downloaded copies and Play try
   it, along with the other direct addresses Plex lists for the server. A download that
   loses the server partway carries on over another address, starting that file over.
+- **Precache:** choose how much IINA reads before playback starts (Off, 0.5, 1, 2 or
+  5 GB). Bigger than the cache, it plays from that until it's down to the cache size, then
+  fetches more; smaller, it keeps filling up to the cache size while playing. Press Play,
+  or **Play Now Without Precaching** in IINA's Plugin menu, to start right away.
+- **Cache status on screen:** IINA's on-screen messages now show precaching progress and
+  speed, buffering, a full cache and a file that's cached completely. **Show Cache Status**
+  in the Plugin menu shows how much is cached at any time. Buffering at the start shows there
+  too, instead of in a box in the middle of the video.
+
+### Improved
+
+- The **Buffer** setting is now called **Cache**, next to the new Precache setting.
+
+### Fixed
+
+- **Streams pick up again after a dropped connection:** if the network to the server
+  goes away, IINA now keeps retrying instead of stopping at the end of what it had
+  buffered as if the film were over. Once the server is reachable again, playback
+  carries on from where it stopped.
 
 ## [2.1.1] - 2026-11-05
 

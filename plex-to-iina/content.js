@@ -39,9 +39,10 @@
   }
   note('hello', location.host);
 
-  const BUFFER_SIZES = [1, 2, 5]; // GB, offered in the popup
+  const BUFFER_SIZES = [1, 2, 5]; // GB, offered in the popup as Cache
+  const PRECACHE_SIZES = [0, 0.5, 1, 2, 5]; // GB, offered in the popup as Precache; 0 = off
   const DEFAULTS = {
-    enabled: true, resume: true, fullScreen: false, bufferGB: 5, bestAudio: true,
+    enabled: true, resume: true, fullScreen: false, bufferGB: 5, precacheGB: 0, bestAudio: true,
     // Subtitles when the audio isn't in one of your languages; empty list = browser's.
     autoSubtitles: true, myLanguages: '',
     // Another address of the server (popup.js), for example over a VPN; '' for none.
@@ -521,6 +522,11 @@
     // When this link was made: reopened later from IINA's history, the plugin resumes where
     // Plex says instead of at plexStart.
     file.searchParams.set('plexAt', String(Date.now()));
+
+    // How much the IINA plugin lets IINA read before playback starts, in MiB; 0 = start as
+    // soon as mpv can. Always sent, so a window opened with a precache doesn't keep it.
+    const precache = PRECACHE_SIZES.includes(settings.precacheGB) ? settings.precacheGB : DEFAULTS.precacheGB;
+    file.searchParams.set('plexPrecache', String(Math.round(precache * 1024)));
 
     // A downloaded copy (download.js): the IINA plugin plays it from disk instead, if it's
     // still there; same file, no streaming, so no buffering. As ~/…, so the Mac's user

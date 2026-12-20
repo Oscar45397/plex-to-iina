@@ -94,10 +94,42 @@
   function tick() {
     if (!item) return;
     sample(item);
+    if (resumeCutStream(item)) return;
     refresh(item);
     // While a settle timer is pending, a report is already on its way. While paused the
     // position doesn't move, and pausing already reported it, so stay quiet until resumed.
     if (item && item.settle === null && !item.paused && Date.now() - item.lastReport >= REPORT_MS) report(item);
+  }
+
+  // If the network goes away for longer than the stream's own reconnecting lasts, mpv
+  // plays the buffer and then stops as if the file had ended. Plex knows the real length,
+  // so an end well before it means the stream was cut: keep seeking back to where it
+  // stopped, every RETRY_MS, which opens the stream again once the server is reachable.
+  // Returns true while waiting, so nothing reports a false end or plays the next episode.
+  const RETRY_MS = 15 * 1000;
+  // The stream's own reconnecting: waits double from 1 s and give up after ~8 min. Set here
+  // when a stream opens (on_load, below), because IINA refuses this option on links.
+  const RECONNECT = 'reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=300';
+  function resumeCutStream(it) {
+    const cut = !it.local && it.listedDuration > 0 && mpv.getFlag('eof-reached')
+      && it.position < it.listedDuration - 60;
+    if (!cut) {
+      if (it.cutAt) core.osd('Connection back, playing on');
+      it.cutAt = 0;
+      return false;
+    }
+    if (!it.cutAt) {
+      it.cutAt = it.position;
+      it.lastRetry = 0;
+      console.log(`Stream cut off at ${Math.round(it.position)} s; retrying`);
+      core.osd('Connection lost, retrying…');
+    }
+    if (Date.now() - it.lastRetry >= RETRY_MS) {
+      it.lastRetry = Date.now();
+      const at = it.cutAt;
+      onMain(() => core.seekTo(at));
+    }
+    return true;
   }
 
   function reportSoon() {
@@ -775,6 +807,196 @@
   event.on('iina.window-main.changed', () => {
     autoSkipItem.selected = autoSkipIntros();
   });
+
+  // ---- Cache: precache and status -----------------------------------------------
+  //
+  // The extension sets the cache size on the link (demuxer-max-bytes, "Cache" in its
+  // settings) and adds plexPrecache=<MiB> to the URL: how much to read before playback
+  // starts ("Precache"). The file opens paused, with the read-ahead limit at the precache
+  // size; once that much is in, it plays and the limit goes back to the cache size. Without a
+  // precache, it's held the same way for just the first START_SECONDS, if they aren't in yet.
+  // mpv never throws away what it has read ahead, so a precache bigger than the cache drains
+  // down to the cache size before more is fetched; a smaller one keeps filling up to it. The
+  // next episodes in the playlist precache the same as the link that opened them.
+  //
+  // Holding is a plain pause rather than mpv's own buffering, because IINA shows that as a
+  // box in the middle of the video; and pressing Play starts right away. mpv's buffering is
+  // off (cache-pause) until then. It would otherwise start before the pause lands, and IINA
+  // doesn't update the box while paused, so it could stay there until playback starts.
+  //
+  // How the cache is doing shows in IINA's on-screen messages (top left), and on demand
+  // from Show Cache Status in the Plugin menu.
+
+  const MiB = 1024 * 1024;
+  const CACHE_CHECK_MS = 1000;
+  const HOLD_CHECK_MS = 250; // while holding, so playback starts promptly
+  const START_SECONDS = 2; // like cache-pause-wait on the link (content.js)
+  let precacheBytes = 0; // from the last link opened in this window
+  let cache = null; // the Plex stream playing in this window, while it streams
+
+  mpv.addHook('on_load', 60, () => {
+    endCache();
+    const path = mpv.getString('path') || '';
+    if (linkedStart(path) !== null) precacheBytes = Number(/[?&]plexPrecache=(\d+)/.exec(path)?.[1] || 0) * MiB;
+    // Downloads play from disk: the earlier hook has swapped the URL for a file path.
+    if (!/^https?:/i.test(mpv.getString('stream-open-filename') || '') || !parsePlexUrl(path, { quiet: true })) return;
+    mpv.set('file-local-options/stream-lavf-o', RECONNECT);
+    const c = {
+      path,
+      size: byteOption('demuxer-max-bytes'),
+      target: precacheBytes,
+      holding: true,
+      // Whether to play once there's enough. A file opened by hand starts paused and IINA
+      // unpauses it, unless it's set to open files paused.
+      wantsPlay: !mpv.getFlag('pause'),
+      cachePause: mpv.getString('cache-pause') || 'yes',
+      settling: null,
+      settled: false,
+      full: false,
+      whole: false,
+      draining: false,
+      quietUntil: 0,
+      timer: null,
+    };
+    if (!c.size) c.target = 0;
+    if (c.target > 0) {
+      mpv.set('file-local-options/demuxer-max-bytes', String(c.target));
+      console.log(`Precaching ${gigabytes(c.target)} before playing; cache ${gigabytes(c.size)}`);
+    }
+    mpv.set('file-local-options/cache-pause', 'no'); // see above; back when playback starts
+    if (c.wantsPlay) mpv.set('pause', true);
+    c.timer = setInterval(() => checkCache(c), HOLD_CHECK_MS);
+    cache = c;
+  });
+
+  // Enough read to start: the precache (or the read-ahead is full at that size), the first
+  // seconds without one, or the whole file.
+  function enough(c, s) {
+    const ahead = s['fw-bytes'] || 0;
+    if (s.eof || (s.idle && ahead > 0)) return true;
+    return c.target > 0 ? ahead >= c.target : aheadSeconds(s) >= START_SECONDS;
+  }
+
+  // A size option in bytes: as a number, or else from its text ("5.000 GiB"). 0 if unknown.
+  function byteOption(name) {
+    const n = mpv.getNumber(name);
+    if (n > 0) return n;
+    const m = /^([\d.]+)\s*([KMGT]?)i?B?$/i.exec((mpv.getString(name) || '').trim());
+    return m ? Number(m[1]) * 1024 ** ' KMGT'.indexOf((m[2] || ' ').toUpperCase()) : 0;
+  }
+
+  function endCache() {
+    if (!cache) return;
+    clearInterval(cache.timer);
+    cache = null;
+  }
+
+  function checkCache(c) {
+    if (cache !== c) return;
+    if ((mpv.getString('path') || '') !== c.path) return endCache();
+    const s = mpv.getNative('demuxer-cache-state');
+    if (!s || typeof s !== 'object') return; // not open yet
+    const ahead = s['fw-bytes'] || 0;
+    const rate = s['raw-input-rate'] || 0;
+    const waiting = mpv.getFlag('paused-for-cache');
+
+    if (c.holding) {
+      if (enough(c, s)) return startPlaying(c, ahead);
+      if (c.target > 0) core.osd(`Precaching ${gigabytes(ahead)} of ${gigabytes(c.target)}${speed(rate)}`);
+      else if (c.wantsPlay) core.osd(`Buffering: ${gigabytes(ahead)} ahead${speed(rate)}`);
+      return;
+    }
+    if (Date.now() < c.quietUntil) return;
+
+    if (waiting) {
+      core.osd(`Buffering: ${gigabytes(ahead)} ahead${speed(rate)}`);
+      return;
+    }
+    const duration = mpv.getNumber('duration') || 0;
+    if (s.eof && duration > 0 && s['cache-end'] >= duration - 5) {
+      if (!c.whole) core.osd('Whole file cached');
+      c.whole = true;
+      return;
+    }
+    if (s.idle && !s.underrun) {
+      if (!c.full) core.osd(`Cache full: ${gigabytes(ahead)}, ${minutes(aheadSeconds(s))} ahead`);
+      c.full = true;
+    } else if (c.draining && ahead <= c.size * 1.02) {
+      c.draining = false;
+      core.osd(`Cache down to ${gigabytes(c.size)}, fetching again`);
+    }
+    // Emptied, for example by a seek outside it: say so again when it's full.
+    if (c.full && ahead < c.size / 2) c.full = false;
+  }
+
+  // IINA unpauses a file itself, once, as it opens it: pause again. Any unpause after that
+  // is you pressing Play, which starts right away. If IINA is set to open files paused, its
+  // own never comes, so a second after the first frame every unpause counts as yours.
+  const SETTLE_HOLD_MS = 1000;
+  event.on('mpv.playback-restart', () => {
+    const c = cache;
+    if (c && c.holding && !c.settling) c.settling = setTimeout(() => { c.settled = true; }, SETTLE_HOLD_MS);
+  });
+  event.on('mpv.pause.changed', () => {
+    const c = cache;
+    if (!c || !c.holding || mpv.getFlag('pause')) return;
+    c.wantsPlay = true;
+    const s = mpv.getNative('demuxer-cache-state');
+    if (!c.settled) {
+      c.settled = true;
+      // Right here rather than through onMain, so next to nothing plays before it.
+      if (!s || typeof s !== 'object' || !enough(c, s)) mpv.set('pause', true);
+      return;
+    }
+    onMain(() => startPlaying(c, (s && s['fw-bytes']) || 0));
+  });
+
+  // Precache reached (or the file is all in, or you skipped it): play, and cache as usual.
+  function startPlaying(c, ahead) {
+    if (!c.holding) return;
+    c.holding = false;
+    clearInterval(c.timer);
+    c.timer = setInterval(() => checkCache(c), CACHE_CHECK_MS);
+    mpv.set('file-local-options/cache-pause', c.cachePause);
+    if (c.target > 0) mpv.set('file-local-options/demuxer-max-bytes', String(c.size));
+    if (c.wantsPlay) mpv.set('pause', false);
+    if (!c.target) return;
+    c.draining = ahead > c.size * 1.02;
+    c.full = true; // the message below already says how full it is
+    c.quietUntil = Date.now() + 3000;
+    core.osd(!c.wantsPlay ? `Precached ${gigabytes(ahead)}: press Play to start` : c.draining
+      ? `Precached ${gigabytes(ahead)}: playing, then caching again at ${gigabytes(c.size)}`
+      : `Precached ${gigabytes(ahead)}: playing, caching up to ${gigabytes(c.size)}`);
+    console.log(`Precached ${gigabytes(ahead)}${c.wantsPlay ? ', playing' : ''}`);
+  }
+
+  function cacheStatus() {
+    const c = cache;
+    const s = c && mpv.getNative('demuxer-cache-state');
+    if (!s || typeof s !== 'object') return 'Not streaming from Plex';
+    const ahead = s['fw-bytes'] || 0;
+    if (c.holding && c.target > 0) return `Precaching ${gigabytes(ahead)} of ${gigabytes(c.target)}${speed(s['raw-input-rate'] || 0)}`;
+    return `Cache: ${gigabytes(ahead)} of ${gigabytes(c.size)}, ${minutes(aheadSeconds(s))} ahead${speed(s['raw-input-rate'] || 0)}`;
+  }
+
+  const aheadSeconds = (s) => s['cache-duration'] ?? Math.max(0, (s['cache-end'] || 0) - (s['reader-pts'] || 0));
+  const gigabytes = (bytes) => (bytes >= 1024 * MiB
+    ? `${(bytes / (1024 * MiB)).toFixed(1)} GB`
+    : `${Math.round(bytes / MiB)} MB`);
+  const minutes = (seconds) => (seconds >= 90 ? `${Math.round(seconds / 60)} min` : `${Math.round(seconds)} s`);
+  // Megabits, like the bitrates Plex shows. Nothing while idle.
+  const speed = (bytesPerSecond) => (bytesPerSecond > 0 ? ` · ${Math.round((bytesPerSecond * 8) / 1e6)} Mbps` : '');
+
+  menu.addItem(menu.item('Show Cache Status', () => core.osd(cacheStatus())));
+  menu.addItem(menu.item('Play Now Without Precaching', () => {
+    if (cache && cache.holding) {
+      cache.wantsPlay = true;
+      const s = mpv.getNative('demuxer-cache-state');
+      startPlaying(cache, (s && s['fw-bytes']) || 0);
+    } else {
+      core.osd('Not precaching');
+    }
+  }));
 
   // ---- Recognising Plex files ----------------------------------------------------
 
