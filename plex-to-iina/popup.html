@@ -102,7 +102,7 @@
     input[type="checkbox"]:checked { background: var(--accent); }
     input[type="checkbox"]:checked::after { transform: translateX(13px); }
 
-    /* Buffer size: a segmented control made of radio buttons. */
+    /* Cache and precache sizes: segmented controls made of radio buttons. */
     .segments {
       display: flex;
       flex: none;
@@ -182,12 +182,22 @@
         <span class="text">Open full screen</span>
         <input type="checkbox" id="fullScreen">
       </label>
-      <div class="row" title="How much of the file IINA reads ahead into memory, plus a fifth of that so rewinding plays from memory.">
-        <span class="text">Buffer<small>5 GB ≈ 7 min of 4K</small></span>
-        <div class="segments" role="radiogroup" aria-label="Buffer size">
-          <label><input type="radio" name="bufferGB" value="1"><span>1 GB</span></label>
-          <label><input type="radio" name="bufferGB" value="2"><span>2 GB</span></label>
-          <label><input type="radio" name="bufferGB" value="5"><span>5 GB</span></label>
+      <div class="row" title="How much of the file IINA reads ahead into memory while playing, plus a fifth of that so rewinding plays from memory.">
+        <span class="text">Cache<small>GB · 5 ≈ 7 min of 4K</small></span>
+        <div class="segments" role="radiogroup" aria-label="Cache size in GB">
+          <label><input type="radio" name="bufferGB" value="1"><span>1</span></label>
+          <label><input type="radio" name="bufferGB" value="2"><span>2</span></label>
+          <label><input type="radio" name="bufferGB" value="5"><span>5</span></label>
+        </div>
+      </div>
+      <div class="row" title="How much IINA reads before playback starts. Bigger than the cache: it plays from that until it's down to the cache size, then fetches again. Smaller: it keeps filling up to the cache size while playing.">
+        <span class="text">Precache<small>GB before playback starts</small></span>
+        <div class="segments" role="radiogroup" aria-label="Precache in GB">
+          <label><input type="radio" name="precacheGB" value="0"><span>Off</span></label>
+          <label><input type="radio" name="precacheGB" value="0.5"><span>0.5</span></label>
+          <label><input type="radio" name="precacheGB" value="1"><span>1</span></label>
+          <label><input type="radio" name="precacheGB" value="2"><span>2</span></label>
+          <label><input type="radio" name="precacheGB" value="5"><span>5</span></label>
         </div>
       </div>
     </div>
